@@ -2,7 +2,6 @@ import Foundation
 import MaatCore
 
 /// In-Memory-Welt für den Demo-Modus (L5): keine echten Adapter, nur synthetische Daten.
-/// Stub (WP_0001): `seed()` tut nichts. Umsetzung WP_0002.
 public struct DemoWorld: Sendable {
     public let apple: InMemoryAppleData
     public let store: InMemoryMaatStore
@@ -22,6 +21,9 @@ public struct DemoWorld: Sendable {
         self.providerFactory = ScriptedProviderFactory(provider: ScriptedModelProvider(models: [], turns: []))
     }
 
-    /// Synthetischer Bestand relativ zu «heute».
-    public func seed() async throws {}
+    /// Synthetischer Bestand relativ zu «heute» (siehe `DemoContent`); keine Anbieterkonfiguration,
+    /// keine Geheimnisse.
+    public func seed() async throws {
+        try await DemoContent(clock: clock, ids: ids, apple: apple, store: store).seed()
+    }
 }
