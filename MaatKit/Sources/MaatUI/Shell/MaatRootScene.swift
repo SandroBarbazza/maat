@@ -1,98 +1,141 @@
 import MaatCore
 import SwiftUI
 
-/// Hauptfenster von maat. WP_0001: Minimalfassung mit dem Zugriffsstand auf Kalender und
-/// Erinnerungen; Navigation und Bereiche folgen in WP_0007.
+/// Hauptfenster von maat (L7): Seitenleiste, Inhalt nach `route`, oben die Timer-Leiste,
+/// rechts der einklappbare Chat; Editor, Umplanung und Vorschläge als Sheets.
 public struct MaatRootScene: Scene {
     private let environment: AppEnvironment
+    /// Liegen auf Szenenebene, damit die Menübefehle sie ohne Fokus erreichen.
+    @State private var navigation: NavigationModel
+    @State private var shell: ShellModel
 
     @MainActor public init(environment: AppEnvironment) {
         self.environment = environment
+        let navigation = NavigationModel(today: ShellActions.today(in: environment))
+        self._navigation = State(initialValue: navigation)
+        self._shell = State(initialValue: ShellModel(environment: environment, navigation: navigation))
     }
 
     public var body: some Scene {
         #if os(macOS)
         Window("maat", id: "main") {
-            AccessOverview(environment: environment)
+            MaatRootView(environment: environment, navigation: navigation, shell: shell)
+        }
+        .defaultSize(width: 1200, height: 780)
+        .windowResizability(.contentMinSize)
+        .commands {
+            MaatCommands(environment: environment, navigation: navigation)
         }
         #else
         WindowGroup("maat") {
-            AccessOverview(environment: environment)
+            MaatRootView(environment: environment, navigation: navigation, shell: shell)
+        }
+        .commands {
+            MaatCommands(environment: environment, navigation: navigation)
         }
         #endif
     }
 }
 
-private struct AccessOverview: View {
+/// Inhalt des Hauptfensters.
+struct MaatRootView: View {
     let environment: AppEnvironment
-    @State private var model: AccessStatusModel
-
-    init(environment: AppEnvironment) {
-        self.environment = environment
-        self._model = State(initialValue: AccessStatusModel(reading: environment.reading))
-    }
+    let navigation: NavigationModel
+    let shell: ShellModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MaatDesign.Spacing.md) {
-            HStack(spacing: MaatDesign.Spacing.xs) {
-                Text("maat")
-                    .font(.largeTitle)
-                if environment.isDemo {
-                    Text("Demo")
-                        .font(.caption)
-                        .padding(.horizontal, MaatDesign.Spacing.xs)
-                        .padding(.vertical, MaatDesign.Spacing.xxs)
-                        .overlay(Capsule().stroke(.secondary))
-                        .accessibilityLabel("Demo-Modus")
-                }
-            }
-
-            if let issue = environment.startupIssue {
-                Label(issue, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
-            }
-
-            Text("Zugriff auf Apple-Daten")
-                .font(.headline)
-
-            ForEach(AppleEntity.allCases, id: \.self) { entity in
-                HStack(spacing: MaatDesign.Spacing.sm) {
-                    Text(AccessStatusModel.name(of: entity))
-                        .frame(minWidth: 110, alignment: .leading)
-                    Text(Self.label(for: model.states[entity] ?? .notDetermined))
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 130, alignment: .leading)
-                    Spacer()
-                    Button("Zugriff anfragen") {
-                        Task { await model.request(entity) }
+        NavigationSplitView {
+            ShellSidebar(shell: shell, navigation: navigation)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
+        } detail: {
+            VStack(spacing: 0) {
+                TimerBar(environment: environment, navigation: navigation)
+                MaatSeparator()
+                NoticeBar(environment: environment, shell: shell, navigation: navigation)
+                HStack(spacing: 0) {
+                    RouteContent(environment: environment, navigation: navigation)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if navigation.isChatVisible {
+                        MaatSeparator(.vertical)
+                        ChatPanel(environment: environment, navigation: navigation)
+                            .frame(width: 320)
+                            .frame(maxHeight: .infinity)
                     }
                 }
             }
-
-            if let message = model.errorMessage {
-                Label(message, systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.red)
+            .background(MaatDesign.Palette.color(.background))
+            .navigationTitle(ShellActions.title(for: navigation.route, areas: shell.areas))
+            .toolbar {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button("Neue Aufgabe", systemImage: "plus") {
+                        navigation.present(ShellActions.newTaskRequest(for: navigation.route))
+                    }
+                    .help("Neue Aufgabe (⌘N)")
+                    Button(
+                        navigation.isChatVisible ? "Chat ausblenden" : "Chat einblenden",
+                        systemImage: "bubble.left.and.bubble.right"
+                    ) {
+                        navigation.toggleChat()
+                    }
+                    .help("Chat ein- oder ausblenden (⌥⌘C)")
+                }
             }
         }
-        .padding(MaatDesign.Spacing.lg)
-        .frame(minWidth: 460, alignment: .topLeading)
+        .frame(minWidth: 1000, minHeight: 640)
+        .sheet(item: sheetBinding) { request in
+            SheetContent(request: request, environment: environment, navigation: navigation)
+        }
         .task {
-            await model.load()
+            await shell.start()
         }
     }
 
-    private static func label(for state: AccessState) -> String {
-        switch state {
-        case .notDetermined:
-            return "Nicht festgelegt"
-        case .denied:
-            return "Verweigert"
-        case .restricted:
-            return "Eingeschränkt"
-        case .writeOnly:
-            return "Nur Schreiben"
-        case .fullAccess:
-            return "Vollzugriff"
+    private var sheetBinding: Binding<SheetRequest?> {
+        Binding(
+            get: { navigation.sheet },
+            set: { navigation.sheet = $0 }
+        )
+    }
+}
+
+/// Inhalt nach `route`.
+struct RouteContent: View {
+    let environment: AppEnvironment
+    let navigation: NavigationModel
+
+    var body: some View {
+        switch navigation.route {
+        case .today:
+            TodayScreen(environment: environment, navigation: navigation)
+        case .week:
+            WeekScreen(environment: environment, navigation: navigation)
+        case .kanban:
+            KanbanScreen(environment: environment, navigation: navigation)
+        case .area(let areaID):
+            AreaScreen(areaID: areaID, environment: environment, navigation: navigation)
+                .id(areaID)
+        case .settings:
+            SettingsScreen(environment: environment, navigation: navigation)
+        }
+    }
+}
+
+/// Sheet nach `SheetRequest`.
+struct SheetContent: View {
+    let request: SheetRequest
+    let environment: AppEnvironment
+    let navigation: NavigationModel
+
+    var body: some View {
+        switch request {
+        case .editor(let editorRequest):
+            EditorScreen(request: editorRequest, environment: environment, navigation: navigation)
+        case .reschedule(let moveRequest):
+            RescheduleScreen(request: moveRequest, environment: environment, navigation: navigation)
+        case .plan(let plan):
+            RescheduleScreen(plan: plan, environment: environment, navigation: navigation)
+        case .proposal(let proposalID):
+            ProposalScreen(proposalID: proposalID, environment: environment, navigation: navigation)
         }
     }
 }
