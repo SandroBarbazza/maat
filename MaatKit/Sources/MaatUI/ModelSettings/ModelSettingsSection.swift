@@ -1,0 +1,23 @@
+import MaatCore
+import SwiftUI
+
+/// Abschnitt «Modell» der Einstellungen. Platzhalter aus WP_0007; WP_0018 ersetzt diese Datei.
+public struct ModelSettingsSection: View {
+    private let environment: AppEnvironment
+    private let navigation: NavigationModel
+
+    public init(environment: AppEnvironment, navigation: NavigationModel) {
+        self.environment = environment
+        self.navigation = navigation
+    }
+
+    public var body: some View {
+        Section {
+            Text("Noch nicht verfügbar")
+                .font(MaatDesign.Typography.body)
+                .foregroundStyle(MaatDesign.Palette.color(.textSecondary))
+        } header: {
+            Text("Modell")
+        }
+    }
+}
