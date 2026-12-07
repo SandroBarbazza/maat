@@ -196,6 +196,7 @@ public actor PlanningEngine: PlanningReading {
         }
 
         var access: [AppleEntity: AccessState] = [:]
+        var defaults: [AppleEntity: String] = [:]
         var stocks: [AppleEntity: KindStock] = [:]
         var updates: [MaatID: PendingRecordUpdate] = [:]
         var newCache = stockCache
@@ -217,6 +218,11 @@ public actor PlanningEngine: PlanningReading {
                     newMisses[record.id] = nil
                 }
                 continue
+            }
+
+            // Standardziel: ohne Angabe oder bei Fehler fehlt der Eintrag; das Laden scheitert nicht.
+            if let defaultID = try? await apple.defaultCalendarID(for: entity), !defaultID.isEmpty {
+                defaults[entity] = defaultID
             }
 
             do {
@@ -305,7 +311,7 @@ public actor PlanningEngine: PlanningReading {
         stockCache = newCache
         firstMisses = newMisses
 
-        let snapshot = buildSnapshot(
+        var snapshot = buildSnapshot(
             now: now,
             window: window,
             access: access,
@@ -313,6 +319,7 @@ public actor PlanningEngine: PlanningReading {
             records: records,
             failures: failures
         )
+        snapshot.defaultCalendarIDs = defaults
         return publish(snapshot)
     }
 

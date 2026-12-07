@@ -144,6 +144,10 @@ public struct PlanningSnapshot: Sendable, Equatable {
     public var items: [PlanItem]
     public var history: [PlanItem]
     public var issues: [PlanningIssue]
+    /// Apples Standardziel je Art (`.event`: Kalender für neue Termine, `.reminder`: Liste für neue
+    /// Erinnerungen), bei jedem Laden für Arten mit Zugriff erfragt; fehlt, wenn Apple keinen nennt
+    /// oder die Abfrage scheitert.
+    public var defaultCalendarIDs: [AppleEntity: String]
 
     public init(
         generatedAt: Date,
@@ -155,7 +159,8 @@ public struct PlanningSnapshot: Sendable, Equatable {
         areaSources: [AreaSource],
         items: [PlanItem],
         history: [PlanItem],
-        issues: [PlanningIssue]
+        issues: [PlanningIssue],
+        defaultCalendarIDs: [AppleEntity: String] = [:]
     ) {
         self.generatedAt = generatedAt
         self.window = window
@@ -167,6 +172,7 @@ public struct PlanningSnapshot: Sendable, Equatable {
         self.items = items
         self.history = history
         self.issues = issues
+        self.defaultCalendarIDs = defaultCalendarIDs
     }
 
     /// Leerer Stand: Zeitpunkt 1970-01-01, leeres Fenster, kein Zugriffsstand, keine Einträge.
