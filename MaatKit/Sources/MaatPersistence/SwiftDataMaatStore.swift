@@ -10,7 +10,7 @@ import SwiftData
 /// im selben Kontext, in dem es Datensätze, Journal und Zähler schreibt, und sichert alles mit
 /// einem einzigen `save()`. Scheitert irgendein Schritt, wird der Kontext verworfen: Es bleibt
 /// nichts zurück, auch kein Zustand im Speicher, und kein Zähler ist verbraucht.
-public actor SwiftDataMaatStore: MaatStore {
+public actor SwiftDataMaatStore: MaatStore, ChangeMerging {
     private let container: ModelContainer
     private let clock: any MaatClock
     private let device: String
@@ -109,29 +109,10 @@ public actor SwiftDataMaatStore: MaatStore {
 
     public func journal(after sequence: Int64) async throws -> [ChangeEntry] {
         let context = Self.makeContext(container)
-        let descriptor = FetchDescriptor<StoredChange>(
-            predicate: #Predicate { $0.sequence > sequence },
-            sortBy: [SortDescriptor(\.sequence)]
-        )
-        let rows: [StoredChange]
         do {
-            rows = try context.fetch(descriptor)
+            return try Self.fetchJournal(after: sequence, in: context)
         } catch {
             throw MaatError.persistence("Das Änderungsjournal konnte nicht gelesen werden.")
-        }
-        // Einträge einer unbekannten Art (z. B. aus einer neueren Fassung) werden übersprungen.
-        return rows.compactMap { row in
-            guard let kind = RecordKind(rawValue: row.kind) else { return nil }
-            return ChangeEntry(
-                sequence: row.sequence,
-                kind: kind,
-                recordID: MaatID(row.recordID),
-                isDelete: row.isDelete,
-                payload: row.payload,
-                changedAt: row.changedAt,
-                deviceID: row.deviceID,
-                logicalTime: row.logicalTime
-            )
         }
     }
 
@@ -150,6 +131,21 @@ public actor SwiftDataMaatStore: MaatStore {
 
     public func deviceID() async -> String {
         device
+    }
+
+    // MARK: - ChangeMerging
+
+    /// Zusammenführung fremder Einträge (C15) nach `JournalMerge`, in einer Transaktion wie `apply`:
+    /// lokales Journal, Entscheid, Datensätze, übernommene Journaleinträge und Zähler im selben
+    /// Kontext, ein einziges `save()`; scheitert ein Schritt, wird der Kontext verworfen.
+    public func merge(_ remote: [ChangeEntry]) async throws -> MergeReport {
+        let (report, affected) = try commitMerge(remote)
+        if !affected.isEmpty {
+            for continuation in subscribers.values {
+                continuation.yield(affected)
+            }
+        }
+        return report
     }
 
     // MARK: - Schreiben
@@ -188,12 +184,78 @@ public actor SwiftDataMaatStore: MaatStore {
         }
     }
 
+    /// Eine Transaktion für eine Zusammenführung. Liefert den Bericht und die betroffenen Arten.
+    /// Gesichert wird nur, wenn ein Eintrag übernommen wurde oder die logische Uhr vorrückt.
+    private func commitMerge(_ remote: [ChangeEntry]) throws -> (MergeReport, Set<RecordKind>) {
+        let context = Self.makeContext(container)
+        do {
+            var transaction = try WriteTransaction(context: context, deviceID: device)
+            let local = try Self.fetchJournal(after: 0, in: context)
+            let decision = JournalMerge.decide(
+                local: local,
+                remote: remote,
+                localLogicalTime: transaction.currentLogicalClock
+            )
+            var applied = 0
+            var dropped = 0
+            for entry in decision.apply {
+                if try transaction.adopt(entry) {
+                    applied += 1
+                } else {
+                    dropped += 1
+                }
+            }
+            let clockAdvanced = transaction.raiseLogicalClock(to: decision.logicalTime)
+            let report = MergeReport(
+                applied: applied,
+                skipped: decision.skipped + dropped,
+                conflicts: decision.conflicts
+            )
+            guard applied > 0 || clockAdvanced else {
+                context.rollback()
+                return (report, [])
+            }
+            try transaction.finish()
+            try context.save()
+            return (report, transaction.affected)
+        } catch let error as MaatError {
+            context.rollback()
+            throw error
+        } catch {
+            context.rollback()
+            throw MaatError.persistence("Die Zusammenführung konnte nicht gespeichert werden.")
+        }
+    }
+
     // MARK: - Hilfen
 
     static func makeContext(_ container: ModelContainer) -> ModelContext {
         let context = ModelContext(container)
         context.autosaveEnabled = false
         return context
+    }
+
+    /// Journaleinträge nach `sequence`, aufsteigend. Einträge einer unbekannten Art (z. B. aus einer
+    /// neueren Fassung) werden übersprungen.
+    static func fetchJournal(after sequence: Int64, in context: ModelContext) throws -> [ChangeEntry] {
+        let descriptor = FetchDescriptor<StoredChange>(
+            predicate: #Predicate { $0.sequence > sequence },
+            sortBy: [SortDescriptor(\.sequence)]
+        )
+        let rows = try context.fetch(descriptor)
+        return rows.compactMap { row in
+            guard let kind = RecordKind(rawValue: row.kind) else { return nil }
+            return ChangeEntry(
+                sequence: row.sequence,
+                kind: kind,
+                recordID: MaatID(row.recordID),
+                isDelete: row.isDelete,
+                payload: row.payload,
+                changedAt: row.changedAt,
+                deviceID: row.deviceID,
+                logicalTime: row.logicalTime
+            )
+        }
     }
 
     static func fetchRecord(kind: String, id: UUID, in context: ModelContext) throws -> StoredRecord? {
@@ -323,6 +385,59 @@ private struct WriteTransaction {
         present[key] = false
         finals[key] = .deleted
         affected.insert(kind)
+    }
+
+    var currentLogicalClock: Int64 { logicalClock }
+
+    /// Übernimmt einen fremden Eintrag aus `JournalMerge.Decision.apply`: Journaleintrag mit
+    /// ursprünglicher `deviceID`, `logicalTime`, `changedAt` und Nutzlast und neuer Folgenummer;
+    /// die logische Uhr bleibt. `false`, wenn ein Upsert keine lesbare Nutzlast hat (übersprungen,
+    /// ohne Journaleintrag). Eine Löschung eines fehlenden Datensatzes wird nur ins Journal geschrieben.
+    mutating func adopt(_ entry: ChangeEntry) throws -> Bool {
+        // `JournalMerge.decide` lässt gerätegebundene Arten nie durch; zweite Sperre nach Art.
+        guard !JournalMerge.deviceLocalKinds.contains(entry.kind) else { return false }
+        let key = Key(kind: entry.kind, id: entry.recordID.raw)
+        try loadOriginal(key)
+        let original = originals[key] ?? nil
+        if entry.isDelete {
+            if present[key] ?? (original != nil) {
+                present[key] = false
+                finals[key] = .deleted
+            }
+        } else {
+            let localPayload: Data?
+            switch finals[key] {
+            case .stored(let payload, _, _): localPayload = payload
+            case .deleted: localPayload = nil
+            case nil: localPayload = original?.payload
+            }
+            guard let payload = JournalMerge.storedPayload(for: entry, localPayload: localPayload) else {
+                return false
+            }
+            present[key] = true
+            finals[key] = .stored(payload: payload, updatedAt: entry.changedAt, logicalTime: entry.logicalTime)
+        }
+        let sequence = nextSequence
+        nextSequence += 1
+        context.insert(StoredChange(
+            sequence: sequence,
+            kind: entry.kind.rawValue,
+            recordID: key.id,
+            isDelete: entry.isDelete,
+            payload: entry.payload,
+            changedAt: entry.changedAt,
+            deviceID: entry.deviceID,
+            logicalTime: entry.logicalTime
+        ))
+        affected.insert(entry.kind)
+        return true
+    }
+
+    /// Hebt die logische Uhr auf `time`, nie zurück. `true`, wenn sie vorrückt.
+    mutating func raiseLogicalClock(to time: Int64) -> Bool {
+        guard time > logicalClock else { return false }
+        logicalClock = time
+        return true
     }
 
     /// Überträgt den Endzustand jedes berührten Datensatzes und die Zähler in den Kontext.
