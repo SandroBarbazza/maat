@@ -41,3 +41,16 @@ enum RecordUpdate: Sendable, Equatable {
         return normalized != stored
     }
 }
+
+/// Eine Änderung zusammen mit der Referenz, auf der ihre Auflösung beruht. Trägt der frisch
+/// gelesene Datensatz inzwischen eine andere Referenz (ein anderer Schreiber hat sie nachgeführt),
+/// passt die Änderung nicht mehr und entfällt; das folgende Laden gleicht mit der neuen Referenz ab.
+struct PendingRecordUpdate: Sendable, Equatable {
+    var base: AppleItemKey
+    var update: RecordUpdate
+
+    /// Beruht die Änderung noch auf der Referenz des frisch gelesenen Datensatzes?
+    func fits(_ fresh: ItemRecord) -> Bool {
+        fresh.ref == base
+    }
+}
