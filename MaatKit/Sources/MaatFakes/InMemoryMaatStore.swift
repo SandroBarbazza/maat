@@ -10,7 +10,7 @@ import MaatCore
 /// - Je wirksamer Änderung ein `ChangeEntry`: `sequence` ab 1 lückenlos, `logicalTime` streng steigend,
 ///   `changedAt = clock.now()`, Löscheinträge ohne Nutzlast. Löschen eines fehlenden Datensatzes ist
 ///   ohne Wirkung und ohne Journaleintrag.
-public actor InMemoryMaatStore: MaatStore {
+public actor InMemoryMaatStore: MaatStore, ChangeMerging {
     private struct Table: Sendable {
         var order: [MaatID] = []
         var payloads: [MaatID: Data] = [:]
@@ -128,6 +128,71 @@ public actor InMemoryMaatStore: MaatStore {
         for continuation in subscribers.values {
             continuation.yield(kinds)
         }
+    }
+
+    /// Zusammenführung fremder Einträge (C15) nach `JournalMerge`, atomar wie `apply`: Ein mit
+    /// `setNextApplyError` gesetzter Fehler lässt auch `merge` scheitern, ohne dass sich Datensätze,
+    /// Journal oder logische Uhr ändern. Übernommene Einträge behalten `deviceID`, `logicalTime`,
+    /// `changedAt` und Nutzlast und erhalten neue Folgenummern; Upserts ohne lesbare Nutzlast werden
+    /// übersprungen und gezählt. Die logische Uhr rückt auf `Decision.logicalTime` vor.
+    public func merge(_ remote: [ChangeEntry]) async throws -> MergeReport {
+        if let message = pendingApplyError {
+            pendingApplyError = nil
+            throw MaatError.persistence(message)
+        }
+        let decision = JournalMerge.decide(local: entries, remote: remote, localLogicalTime: lastLogicalTime)
+
+        var staged = tables
+        var newEntries: [ChangeEntry] = []
+        var sequence = lastSequence
+        var dropped = 0
+        var kinds = Set<RecordKind>()
+
+        for entry in decision.apply {
+            // `JournalMerge.decide` lässt gerätegebundene Arten nie durch; zweite Sperre nach Art.
+            guard !JournalMerge.deviceLocalKinds.contains(entry.kind) else {
+                dropped += 1
+                continue
+            }
+            let id = entry.recordID
+            var table = staged[entry.kind] ?? Table()
+            if entry.isDelete {
+                if table.payloads[id] != nil {
+                    table.payloads[id] = nil
+                    table.order.removeAll { $0 == id }
+                }
+            } else {
+                guard let payload = JournalMerge.storedPayload(for: entry, localPayload: table.payloads[id]) else {
+                    dropped += 1
+                    continue
+                }
+                if table.payloads[id] == nil {
+                    table.order.append(id)
+                }
+                table.payloads[id] = payload
+            }
+            staged[entry.kind] = table
+            sequence += 1
+            var adopted = entry
+            adopted.sequence = sequence
+            newEntries.append(adopted)
+            kinds.insert(entry.kind)
+        }
+
+        tables = staged
+        entries.append(contentsOf: newEntries)
+        lastSequence = sequence
+        lastLogicalTime = max(lastLogicalTime, decision.logicalTime)
+        if !newEntries.isEmpty {
+            for continuation in subscribers.values {
+                continuation.yield(kinds)
+            }
+        }
+        return MergeReport(
+            applied: newEntries.count,
+            skipped: decision.skipped + dropped,
+            conflicts: decision.conflicts
+        )
     }
 
     public func journal(after sequence: Int64) async throws -> [ChangeEntry] {
