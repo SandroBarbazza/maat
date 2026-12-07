@@ -195,7 +195,7 @@ public actor PlanningEngine: PlanningReading {
 
         var access: [AppleEntity: AccessState] = [:]
         var stocks: [AppleEntity: KindStock] = [:]
-        var updates: [MaatID: RecordUpdate] = [:]
+        var updates: [MaatID: PendingRecordUpdate] = [:]
         var newCache = stockCache
 
         for entity in AppleEntity.allCases {
@@ -206,7 +206,7 @@ public actor PlanningEngine: PlanningReading {
             guard state == .fullAccess else {
                 // Ohne Zugriff: unzugänglich, nur der Zustand ändert sich.
                 for record in kindRecords where RecordUpdate.unavailable.applied(to: record, now: now) != nil {
-                    updates[record.id] = .unavailable
+                    updates[record.id] = PendingRecordUpdate(base: record.ref, update: .unavailable)
                 }
                 stocks[entity] = KindStock()
                 newCache[entity] = nil
@@ -234,18 +234,26 @@ public actor PlanningEngine: PlanningReading {
         if !updates.isEmpty {
             // Unmittelbar vor dem Schreiben frisch lesen und nur `ref`, `lastKnown` und `state`
             // übertragen; verschwundene oder inzwischen gelöschte Datensätze bleiben unberührt.
+            // Trägt der frische Datensatz eine andere Referenz als die, auf der die Auflösung
+            // beruht, entfällt die Änderung; er erscheint mit seinem gespeicherten Zustand, ohne
+            // die Verknüpfung dieses Ladens, und das Änderungssignal löst den nächsten Abgleich aus.
             var writes: [ItemRecord] = []
             var current: [MaatID: ItemRecord] = [:]
             var gone = Set<MaatID>()
+            var stale = Set<MaatID>()
             do {
                 for id in updates.keys.sorted(by: { $0.description < $1.description }) {
-                    guard let update = updates[id] else { continue }
+                    guard let pending = updates[id] else { continue }
                     guard let fresh = try await store.get(ItemRecord.self, id: id) else {
                         gone.insert(id)
                         continue
                     }
                     current[id] = fresh
-                    if let merged = update.applied(to: fresh, now: now) {
+                    guard pending.fits(fresh) else {
+                        stale.insert(id)
+                        continue
+                    }
+                    if let merged = pending.update.applied(to: fresh, now: now) {
                         writes.append(merged)
                         current[id] = merged
                     }
@@ -255,6 +263,20 @@ public actor PlanningEngine: PlanningReading {
                 }
             } catch {
                 throw Self.storeError(error)
+            }
+            // Übersprungene Datensätze: Verknüpfung dieses Ladens verwerfen; steht der Eintrag ihrer
+            // neuen Referenz im gelesenen Bestand und sind sie verknüpft, tragen sie ihn.
+            for id in stale.sorted(by: { $0.description < $1.description }) {
+                for entity in AppleEntity.allCases {
+                    stocks[entity]?.links[id] = nil
+                    newCache[entity]?.links[id] = nil
+                }
+                guard let fresh = current[id], fresh.state == .linked else { continue }
+                let identity = EntryIdentity(fresh.ref)
+                let entity = fresh.ref.entity
+                if stocks[entity]?.entries.contains(where: { $0.identity == identity }) == true {
+                    stocks[entity]?.links[id] = identity
+                }
             }
             records.items = records.items.compactMap { record in
                 gone.contains(record.id) ? nil : (current[record.id] ?? record)
@@ -353,7 +375,7 @@ public actor PlanningEngine: PlanningReading {
         entity: AppleEntity,
         with read: (calendars: [AppleCalendar], entries: [AppleEntry]),
         now: Date
-    ) async throws -> (updates: [MaatID: RecordUpdate], stock: KindStock) {
+    ) async throws -> (updates: [MaatID: PendingRecordUpdate], stock: KindStock) {
         var index: [EntryIdentity: AppleEntry] = [:]
         var entries: [AppleEntry] = []
         for entry in read.entries where index[entry.identity] == nil {
@@ -399,7 +421,7 @@ public actor PlanningEngine: PlanningReading {
 
         var known = Set(index.keys)
         var links: [MaatID: EntryIdentity] = [:]
-        var updates: [MaatID: RecordUpdate] = [:]
+        var updates: [MaatID: PendingRecordUpdate] = [:]
         for (record, resolution) in resolutions {
             let update: RecordUpdate
             switch resolution {
@@ -420,7 +442,7 @@ public actor PlanningEngine: PlanningReading {
                 update = .deleted(at: now)
             }
             if update.applied(to: record, now: now) != nil {
-                updates[record.id] = update
+                updates[record.id] = PendingRecordUpdate(base: record.ref, update: update)
             }
         }
         return (updates, KindStock(calendars: read.calendars, entries: entries, links: links))
