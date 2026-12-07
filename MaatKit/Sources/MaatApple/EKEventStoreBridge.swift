@@ -346,20 +346,29 @@ public final class EKEventStoreBridge: EventStoreBridge, @unchecked Sendable {
         guard let occurrenceDate else {
             return event
         }
-        // Vorkommen einer Serie: Suche im Tag um das Vorkommensdatum nach gleicher Kennung und
-        // gleichem Vorkommensdatum (F5).
-        let dayBefore = occurrenceDate.addingTimeInterval(-86_400)
-        let dayAfter = occurrenceDate.addingTimeInterval(86_400)
+        // Vorkommen einer Serie: gleiche Kennung und gleiches Vorkommensdatum. Das Vorkommensdatum
+        // bleibt auch bei einer abgelösten, verschobenen Instanz gleich (F5); deren tatsächliche
+        // Zeit kann weit davon liegen. Deshalb wird gestuft gesucht (±1 Tag, ±35 Tage, ±366 Tage
+        // um das Vorkommensdatum) und beim ersten Treffer abgebrochen.
+        // Bekannte Grenze: Eine Instanz, die um mehr als ein Jahr verschoben wurde, wird nicht
+        // gefunden.
         let calendars: [EKCalendar]? = event.calendar.map { [$0] }
-        let predicate = store.predicateForEvents(withStart: dayBefore, end: dayAfter, calendars: calendars)
-        let match = store.events(matching: predicate).first { candidate in
-            guard candidate.calendarItemIdentifier == itemID else { return false }
-            let candidateDate: Date? = candidate.occurrenceDate
-            guard let candidateDate else { return false }
-            return abs(candidateDate.timeIntervalSince(occurrenceDate)) < 1
-        }
-        if let match {
-            return match
+        for days in [1.0, 35.0, 366.0] {
+            let reach = days * 86_400
+            let predicate = store.predicateForEvents(
+                withStart: occurrenceDate.addingTimeInterval(-reach),
+                end: occurrenceDate.addingTimeInterval(reach),
+                calendars: calendars
+            )
+            let match = store.events(matching: predicate).first { candidate in
+                guard candidate.calendarItemIdentifier == itemID else { return false }
+                let candidateDate: Date? = candidate.occurrenceDate
+                guard let candidateDate else { return false }
+                return abs(candidateDate.timeIntervalSince(occurrenceDate)) < 1
+            }
+            if let match {
+                return match
+            }
         }
         // Kein Serientermin (mehr): der Eintrag selbst ist das einzige Vorkommen.
         if !event.hasRecurrenceRules && !event.isDetached {
