@@ -55,12 +55,20 @@ struct MaatRootView: View {
                 HStack(spacing: 0) {
                     RouteContent(environment: environment, navigation: navigation)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if navigation.isChatVisible {
+                    // Der Chat bleibt eingeklappt in der Hierarchie, damit sein Verlauf
+                    // erhalten bleibt; eingeklappt ohne Breite, unsichtbar, ohne Treffer und Fokus.
+                    HStack(spacing: 0) {
                         MaatSeparator(.vertical)
                         ChatPanel(environment: environment, navigation: navigation)
                             .frame(width: 320)
                             .frame(maxHeight: .infinity)
                     }
+                    .frame(width: navigation.isChatVisible ? nil : 0, alignment: .leading)
+                    .clipped()
+                    .opacity(navigation.isChatVisible ? 1 : 0)
+                    .allowsHitTesting(navigation.isChatVisible)
+                    .disabled(!navigation.isChatVisible)
+                    .accessibilityHidden(!navigation.isChatVisible)
                 }
             }
             .background(MaatDesign.Palette.color(.background))
