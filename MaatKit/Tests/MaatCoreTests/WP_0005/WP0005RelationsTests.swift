@@ -273,6 +273,9 @@ struct WP0005RelationsTests {
         _ = try await world.engine.refresh()
         await world.apple.externalDelete(gone.key)
         await world.complete(finished.key)
+        _ = try await world.engine.refresh()
+        // Löschung erst nach Bestätigung durch ein späteres Laden (E15).
+        world.clock.advance(60)
 
         let snapshot = try await world.engine.refresh()
 
