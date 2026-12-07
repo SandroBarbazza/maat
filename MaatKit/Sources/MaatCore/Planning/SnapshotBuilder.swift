@@ -45,6 +45,7 @@ struct SnapshotBuilder {
     var links: [MaatID: EntryIdentity]
     var records: PlanningRecords
     var issues: [PlanningIssue]
+    var defaultCalendarIDs: [AppleEntity: String] = [:]
 
     func build() -> PlanningSnapshot {
         let context = Context(self)
@@ -88,7 +89,8 @@ struct SnapshotBuilder {
             areaSources: areaSources,
             items: PlanOrdering.unique(events + reminders),
             history: PlanOrdering.unique(history),
-            issues: issues
+            issues: issues,
+            defaultCalendarIDs: defaultCalendarIDs
         )
     }
 }

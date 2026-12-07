@@ -441,16 +441,15 @@ extension ModelGateway {
         return try defaultTarget(entity, snapshot: snapshot, policy: policy)
     }
 
-    /// Apple-Standardziel (L34). Offene Frage O7: Das Gateway kennt die Kennung des Standards nicht.
-    /// Bis dahin gilt er nur als freigegeben, wenn alle Quellen dieser Art freigegeben sind; dann
-    /// `nil` (= Standard beim Ausführen). Ist die Kennung bekannt, wird hier nur noch geprüft, ob sie
-    /// freigegeben ist, und sie zurückgegeben.
+    /// Apple-Standardziel (L34, Nutzerentscheid O7): `snapshot.defaultCalendarIDs[entity]`. Ist es
+    /// freigegeben, trägt der Vorschlag es als ausdrückliches Ziel; geprüftes und geschriebenes Ziel
+    /// sind dieselben, auch wenn Apples Standard vor der Bestätigung wechselt. Unbekannt oder nicht
+    /// freigegeben → `not_allowed` ohne Nennung einer Quelle; nichts wird gespeichert.
     private func defaultTarget(_ entity: AppleEntity, snapshot: PlanningSnapshot, policy: ModelAccessPolicy) throws -> String? {
-        let sources = snapshot.calendars.filter { $0.entity == entity }
-        guard !sources.isEmpty, sources.allSatisfy({ policy.allowedCalendarIDs.contains($0.id) }) else {
+        guard let defaultID = snapshot.defaultCalendarIDs[entity], policy.allowedCalendarIDs.contains(defaultID) else {
             throw ToolFailure.denied("Das Standardziel ist nicht freigegeben; bitte eine Quelle aus maat_list_sources angeben.")
         }
-        return nil
+        return defaultID
     }
 
     /// Wahl zwischen dem Plan auf der freigegebenen Sicht und dem Plan des eingesetzten Dienstes.
@@ -504,6 +503,7 @@ extension ModelGateway {
         view.calendars = snapshot.calendars.filter { allowed.contains($0.id) }
         view.fixedCalendarIDs = snapshot.fixedCalendarIDs.intersection(allowed)
         view.areaSources = snapshot.areaSources.filter { allowed.contains($0.calendarID) }
+        view.defaultCalendarIDs = snapshot.defaultCalendarIDs.filter { allowed.contains($0.value) }
         view.issues = []
         return view
     }
