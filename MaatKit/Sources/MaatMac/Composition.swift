@@ -33,8 +33,12 @@ enum Composition {
         let apple = EventKitAppleData()
         let store: any MaatStore
         var startupIssue: String?
+        var sync: FolderSyncService?
         do {
-            store = try SwiftDataMaatStore(storeURL: storeURL(), clock: clock)
+            let persistent = try SwiftDataMaatStore(storeURL: storeURL(), clock: clock)
+            store = persistent
+            // Abgleich nur über den geöffneten Speicher (L39); sonst bleibt `DisabledSync`.
+            sync = FolderSyncService(store: persistent, merging: persistent, folder: FileSyncFolder(), clock: clock)
         } catch {
             store = InMemoryMaatStore(deviceID: "ohne-speicher", clock: clock)
             startupIssue = "Der Speicher von maat konnte nicht geöffnet werden. Änderungen an maat-Daten gehen beim Beenden verloren."
@@ -49,6 +53,7 @@ enum Composition {
             ids: ids,
             isDemo: false,
             startupIssue: startupIssue,
+            sync: startupIssue == nil ? sync : nil,
             prepare: nil
         )
     }
@@ -65,6 +70,7 @@ enum Composition {
             ids: ids,
             isDemo: true,
             startupIssue: nil,
+            sync: nil,
             prepare: {
                 try? await world.seed()
             }
@@ -74,6 +80,7 @@ enum Composition {
     /// Verdrahtung in der Reihenfolge aus WP_0001, Punkt 9: ItemRegistry, SeriesService,
     /// PlanningEngine, PlanningOperations, RescheduleService, TimerService, ProposalService,
     /// ModelGateway, ProviderSettingsService, ChatService, MaatMCPService, AppEnvironment.
+    /// `sync` ist nur im Live-Modus mit geöffnetem Speicher gesetzt (WP_0022); sonst `DisabledSync`.
     @MainActor private static func assemble(
         apple: any AppleDataPort,
         store: any MaatStore,
@@ -84,6 +91,7 @@ enum Composition {
         ids: any IDGenerating,
         isDemo: Bool,
         startupIssue: String?,
+        sync: FolderSyncService?,
         prepare: (@Sendable () async -> Void)?
     ) -> Composed {
         let registry = ItemRegistry(apple: apple, store: store, clock: clock, ids: ids)
@@ -158,7 +166,8 @@ enum Composition {
             mcp: mcp,
             clock: clock,
             isDemo: isDemo,
-            startupIssue: startupIssue
+            startupIssue: startupIssue,
+            sync: sync ?? DisabledSync()
         )
         let bootstrap: @Sendable () async -> Void = {
             if let prepare {
@@ -166,6 +175,9 @@ enum Composition {
             }
             await engine.start()
             await mcp.startIfEnabled()
+            if let sync {
+                await sync.start()
+            }
         }
         return Composed(environment: environment, bootstrap: bootstrap)
     }

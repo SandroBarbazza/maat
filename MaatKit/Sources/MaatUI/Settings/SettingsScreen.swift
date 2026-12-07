@@ -2,7 +2,7 @@ import Foundation
 import MaatCore
 import SwiftUI
 
-/// Einstellungen: Zugriff, Kalender und Listen, Modell, MCP-Dienst, Info.
+/// Einstellungen: Zugriff, Kalender und Listen, Modell, MCP-Dienst, Abgleich, Info.
 public struct SettingsScreen: View {
     private let environment: AppEnvironment
     private let navigation: NavigationModel
@@ -26,6 +26,7 @@ public struct SettingsScreen: View {
             calendarSection
             ModelSettingsSection(environment: environment, navigation: navigation)
             MCPSettingsSection(environment: environment, navigation: navigation)
+            SyncSettingsSection(environment: environment, navigation: navigation)
             infoSection
         }
         .formStyle(.grouped)

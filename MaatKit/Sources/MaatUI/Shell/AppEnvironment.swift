@@ -17,6 +17,8 @@ import MaatCore
     public let isDemo: Bool
     /// Zum Beispiel: Speicher nicht zu öffnen.
     public let startupIssue: String?
+    /// Abgleich über einen gemeinsamen Ordner (C18, L40); ohne Angabe aus.
+    public let sync: any SyncControlling
 
     public init(
         reading: any PlanningReading,
@@ -31,7 +33,8 @@ import MaatCore
         mcp: any MCPControlling,
         clock: any MaatClock,
         isDemo: Bool,
-        startupIssue: String?
+        startupIssue: String?,
+        sync: any SyncControlling = DisabledSync()
     ) {
         self.reading = reading
         self.writing = writing
@@ -46,5 +49,6 @@ import MaatCore
         self.clock = clock
         self.isDemo = isDemo
         self.startupIssue = startupIssue
+        self.sync = sync
     }
 }
