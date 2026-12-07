@@ -381,7 +381,7 @@ public actor ProposalService: ProposalReviewing, AccessPolicyManaging {
         case .stale: return "veraltet"
         case .persistence: return "Speichern fehlgeschlagen"
         case .unavailable: return "nicht verfügbar"
-        case .notImplemented: return "nicht verfügbar"
+        default: return "nicht verfügbar"
         }
     }
 }

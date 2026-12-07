@@ -420,8 +420,9 @@ extension ModelGateway {
     }
 
     /// Ziel beim Anlegen (L34): angegebene Quelle, sonst Ziel des Bereichs, sonst der
-    /// Apple-Standard. Jedes Ziel muss freigegeben sein. Den Apple-Standard kennt das Gateway nicht;
-    /// er gilt nur als freigegeben, wenn alle Quellen dieser Art freigegeben sind (`nil` = Standard).
+    /// Apple-Standard. Jedes Ziel muss freigegeben sein. Ohne `list_id`/`calendar_id` und ohne Ziel
+    /// des Bereichs gilt `snapshot.defaultCalendarIDs[entity]` nur, wenn es freigegeben ist, und wird
+    /// als ausdrückliches Ziel geschrieben; sonst `not_allowed` (siehe `defaultTarget`).
     private func writeTarget(
         _ entity: AppleEntity,
         explicit: String?,

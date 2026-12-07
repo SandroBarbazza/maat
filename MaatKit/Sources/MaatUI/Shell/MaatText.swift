@@ -35,8 +35,6 @@ public enum MaatText {
             return "Ein unerwarteter Fehler ist aufgetreten."
         }
         switch error {
-        case .notImplemented:
-            return "Diese Funktion ist noch nicht verfügbar."
         case .accessDenied(let entity):
             return "maat hat keinen Zugriff auf \(entityName(entity)). Der Zugriff lässt sich in den Einstellungen anfragen."
         case .readOnly:
@@ -57,6 +55,8 @@ public enum MaatText {
             return "Die maat-Daten konnten nicht gespeichert werden."
         case .unavailable:
             return "Der Dienst ist zurzeit nicht verfügbar."
+        default:
+            return "Diese Funktion ist noch nicht verfügbar."
         }
     }
 
