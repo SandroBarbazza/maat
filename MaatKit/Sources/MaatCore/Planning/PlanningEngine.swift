@@ -21,6 +21,8 @@ public actor PlanningEngine: PlanningReading {
     private var requestedWindow: DateInterval?
     /// Letzter erfolgreich gelesener Bestand je Art.
     private var stockCache: [AppleEntity: KindStock] = [:]
+    /// Erstes Feststellen des Fehlens mit allen Belegen je Datensatz (E15); nur im Arbeitsspeicher.
+    private var firstMisses: [MaatID: Date] = [:]
 
     private var subscribers: [Int: AsyncStream<PlanningSnapshot>.Continuation] = [:]
     private var subscriberCounter = 0
@@ -197,6 +199,7 @@ public actor PlanningEngine: PlanningReading {
         var stocks: [AppleEntity: KindStock] = [:]
         var updates: [MaatID: PendingRecordUpdate] = [:]
         var newCache = stockCache
+        var newMisses = firstMisses
 
         for entity in AppleEntity.allCases {
             let state = await apple.accessState(for: entity)
@@ -210,6 +213,9 @@ public actor PlanningEngine: PlanningReading {
                 }
                 stocks[entity] = KindStock()
                 newCache[entity] = nil
+                for record in kindRecords {
+                    newMisses[record.id] = nil
+                }
                 continue
             }
 
@@ -218,9 +224,17 @@ public actor PlanningEngine: PlanningReading {
                 if maintainChanged {
                     read = try await readStock(entity, window: window, now: now)
                 }
-                let outcome = try await reconcile(kindRecords, entity: entity, with: read, now: now)
+                let outcome = try await reconcile(kindRecords, entity: entity, with: read, now: now, firstMisses: firstMisses)
                 for (id, update) in outcome.updates {
                     updates[id] = update
+                }
+                // Merkzustand: bleibt nur bei erneutem Fehlen ohne Bestätigung, sonst entfällt er.
+                for record in kindRecords {
+                    if outcome.provisionalMisses.contains(record.id) {
+                        newMisses[record.id] = firstMisses[record.id] ?? now
+                    } else {
+                        newMisses[record.id] = nil
+                    }
                 }
                 stocks[entity] = outcome.stock
                 newCache[entity] = outcome.stock
@@ -228,6 +242,9 @@ public actor PlanningEngine: PlanningReading {
                 let what = entity == .event ? "Termine" : "Erinnerungen"
                 failures.append("\(what) konnten nicht gelesen werden: \(Self.describe(error))")
                 stocks[entity] = stockCache[entity] ?? KindStock()
+                for record in kindRecords {
+                    newMisses[record.id] = nil
+                }
             }
         }
 
@@ -278,11 +295,15 @@ public actor PlanningEngine: PlanningReading {
                     stocks[entity]?.links[id] = identity
                 }
             }
+            for id in gone.union(stale) {
+                newMisses[id] = nil
+            }
             records.items = records.items.compactMap { record in
                 gone.contains(record.id) ? nil : (current[record.id] ?? record)
             }
         }
         stockCache = newCache
+        firstMisses = newMisses
 
         let snapshot = buildSnapshot(
             now: now,
@@ -306,10 +327,12 @@ public actor PlanningEngine: PlanningReading {
         var calendars: [AppleCalendar] = []
         var entries: [AppleEntry] = []
         var links: [MaatID: EntryIdentity] = [:]
+        var availableCalendarIDs: [AppleEntity: Set<String>] = [:]
         let linkedIDs = Set(records.items.filter { $0.state == .linked }.map(\.id))
         for entity in AppleEntity.allCases {
             guard let stock = stocks[entity] else { continue }
             calendars.append(contentsOf: stock.calendars)
+            availableCalendarIDs[entity] = Set(stock.calendars.map(\.id))
             entries.append(contentsOf: stock.entries)
             for (id, identity) in stock.links where linkedIDs.contains(id) {
                 links[id] = identity
@@ -325,7 +348,9 @@ public actor PlanningEngine: PlanningReading {
         var ambiguousIDs = Set<MaatID>()
         for record in records.items {
             switch record.state {
-            case .unavailable where access[record.ref.entity] == .fullAccess:
+            case .unavailable where access[record.ref.entity] == .fullAccess
+                && !(availableCalendarIDs[record.ref.entity]?.contains(record.ref.calendarID) ?? false):
+                // Vorläufig unzugänglich (E15) bei verfügbarem Kalender: kein `.sourceUnavailable`.
                 unavailableCalendars.insert(record.ref.calendarID)
             case .ambiguous:
                 ambiguousIDs.insert(record.id)
@@ -370,12 +395,17 @@ public actor PlanningEngine: PlanningReading {
     /// Zuerst der lokale Schritt für alle Datensätze; die externe Suche lässt Einträge aus, die ein
     /// anderer Datensatz lokal trägt (L10). Ein `deleted` verlangt den Kalender der Referenz auch in
     /// einer Kalenderliste, die nach der letzten Suche gelesen wird; sonst `unavailable`.
+    ///
+    /// E15: Ein Fehlen mit allen Belegen ergibt beim ersten Feststellen vorläufig `unavailable`
+    /// (`provisionalMisses`); `deleted(at: now)` erst, wenn `firstMisses` ein Feststellen nennt,
+    /// das mindestens `deletionConfirmationDelay` zurückliegt.
     private func reconcile(
         _ records: [ItemRecord],
         entity: AppleEntity,
         with read: (calendars: [AppleCalendar], entries: [AppleEntry]),
-        now: Date
-    ) async throws -> (updates: [MaatID: PendingRecordUpdate], stock: KindStock) {
+        now: Date,
+        firstMisses: [MaatID: Date]
+    ) async throws -> (updates: [MaatID: PendingRecordUpdate], stock: KindStock, provisionalMisses: Set<MaatID>) {
         var index: [EntryIdentity: AppleEntry] = [:]
         var entries: [AppleEntry] = []
         for entry in read.entries where index[entry.identity] == nil {
@@ -422,6 +452,7 @@ public actor PlanningEngine: PlanningReading {
         var known = Set(index.keys)
         var links: [MaatID: EntryIdentity] = [:]
         var updates: [MaatID: PendingRecordUpdate] = [:]
+        var provisionalMisses = Set<MaatID>()
         for (record, resolution) in resolutions {
             let update: RecordUpdate
             switch resolution {
@@ -439,14 +470,22 @@ public actor PlanningEngine: PlanningReading {
             case .unavailable:
                 update = .unavailable
             case .deleted:
-                update = .deleted(at: now)
+                if let first = firstMisses[record.id], now.timeIntervalSince(first) >= Self.deletionConfirmationDelay {
+                    update = .deleted(at: now)
+                } else {
+                    update = .unavailable
+                    provisionalMisses.insert(record.id)
+                }
             }
             if update.applied(to: record, now: now) != nil {
                 updates[record.id] = PendingRecordUpdate(base: record.ref, update: update)
             }
         }
-        return (updates, KindStock(calendars: read.calendars, entries: entries, links: links))
+        return (updates, KindStock(calendars: read.calendars, entries: entries, links: links), provisionalMisses)
     }
+
+    /// Mindestabstand zwischen erstem Feststellen und bestätigendem Laden (E15), in Sekunden.
+    private static let deletionConfirmationDelay: TimeInterval = 60
 
     /// Standardfenster: Tagesbeginn 14 Tage vor heute bis Tagesende 42 Tage nach heute, im Kalender
     /// der Uhr; mit angefragtem Zeitraum die kleinste umfassende Spanne (L18, L36).

@@ -7,7 +7,8 @@ import Foundation
 ///   `.record(id)` liefert den vorhandenen Datensatz, unbekannt: `notFound`.
 /// - `key(for:)` löst selbst auf (Regeln wie der Abgleich, ohne zu speichern): verknüpft → aktueller
 ///   Schlüssel; Zugriff fehlt oder Kalender nicht verfügbar → `unavailable`; mehrdeutig →
-///   `ambiguous`; gelöscht oder unbekannt → `notFound`.
+///   `ambiguous`; gespeichert gelöscht oder unbekannt → `notFound`; ohne Treffer bei verfügbarem
+///   Kalender → `unavailable` (die Registry bestätigt nie eine Löschung, E15).
 /// - `record(for:)` sucht nach lokaler Kennung (bei Serieninstanz mit Vorkommensdatum), dann nach
 ///   externer Kennung in derselben Quelle; gelöschte Datensätze zählen nicht.
 public struct ItemRegistry: Sendable {
@@ -83,7 +84,8 @@ public struct ItemRegistry: Sendable {
             case .unavailable:
                 throw MaatError.unavailable("Quelle von \(recordID) ist nicht verfügbar")
             case .deleted:
-                throw MaatError.notFound("Apple-Eintrag von \(recordID) ist gelöscht")
+                // E15: Die Registry bestätigt nie eine Löschung; erst ein bestätigendes Laden setzt sie.
+                throw MaatError.unavailable("Apple-Eintrag von \(recordID) ist nicht auffindbar")
             }
         }
     }

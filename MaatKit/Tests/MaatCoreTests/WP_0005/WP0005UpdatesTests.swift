@@ -156,7 +156,7 @@ struct WP0005UpdatesTests {
         let linkedRecord = try await world.link(linked.key, title: "Übung 3")
         try await world.link(ambiguous.key, title: "Skript lesen")
         try await world.link(unavailable.key, title: "Lernblock")
-        try await world.link(deleted.key, title: "Altes Vorhaben")
+        let deletedRecord = try await world.link(deleted.key, title: "Altes Vorhaben")
         _ = try await world.engine.refresh()
 
         await world.move(linked.key, to: "liste-b")
@@ -165,7 +165,14 @@ struct WP0005UpdatesTests {
         await world.apple.setCalendarAvailable("kal-b", false)
         await world.apple.externalDelete(deleted.key)
         _ = try await world.engine.refresh()
+        // Löschung erst nach Bestätigung durch ein späteres Laden (E15).
+        world.clock.advance(60)
+        _ = try await world.engine.refresh()
         #expect(try await world.stored(linkedRecord.id)?.ref.calendarID == "liste-b")
+        if case .deleted = try #require(try await world.stored(deletedRecord.id)).state {
+        } else {
+            Issue.record("Nach Bestätigung muss der Datensatz gelöscht sein")
+        }
         let journal = try await world.journalCount()
 
         _ = try await world.engine.refresh()

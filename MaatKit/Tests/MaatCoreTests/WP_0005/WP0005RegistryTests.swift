@@ -162,14 +162,24 @@ struct WP0005RegistryTests {
         #expect(try await world.registry.key(for: .record(reminderRecord.id)) == reminder.key)
     }
 
-    @Test("key(for:) wirft notFound nach Löschung und für unbekannte Datensätze")
+    @Test("key(for:) nach Löschung (E15): unavailable bis zur Bestätigung, danach notFound; unbekannt notFound")
     func keyNotFound() async throws {
         let world = await WP0005World()
         let reminder = await world.reminder("Übung 3", list: "liste-a")
         let record = try await world.link(reminder.key, title: "Übung 3")
         await world.apple.externalDelete(reminder.key)
 
-        #expect(await wp0005ErrorCase { try await world.registry.key(for: .record(record.id)) } == "notFound")
+        // Ohne bestätigendes Laden gilt der Eintrag nicht als gelöscht; key(for:) schreibt nichts.
+        #expect(await wp0005ErrorCase { try await world.registry.key(for: .record(record.id)) } == "unavailable")
+        let firstFinding = world.clock.now()
+        _ = try await world.engine.refresh()
+        #expect(await wp0005ErrorCase { try await world.registry.key(for: .record(record.id)) } == "unavailable")
+        world.clock.advance(70)
+        let journal = try await world.journalCount()
+        #expect(await wp0005ErrorCase { try await world.registry.key(for: .record(record.id)) } == "unavailable")
+        #expect(try await world.journalCount() == journal)
+        #expect(try await world.stored(record.id)?.state == .unavailable(since: firstFinding))
+
         _ = try await world.engine.refresh()
         #expect(await wp0005ErrorCase { try await world.registry.key(for: .record(record.id)) } == "notFound")
         let unknown = world.ids.next()

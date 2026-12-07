@@ -408,7 +408,7 @@ struct WP0005ReconciliationTests {
 
     // MARK: 9 Tatsächliche Löschung (P3)
 
-    @Test("Tatsächliche Löschung: fehlt in items, steht in history mit Titel, Bereichen und Zeit; deleted bleibt")
+    @Test("Tatsächliche Löschung (E15): erst vorläufig unavailable, ab 60 s bestätigt deleted und in history; deleted bleibt")
     func deletionMovesToHistory() async throws {
         let world = await WP0005World()
         let reminder = await world.reminder("Übung 3", list: "liste-a")
@@ -421,36 +421,52 @@ struct WP0005ReconciliationTests {
         await world.rename(reminder.key, to: "Übung 3 abgeben")
         _ = try await world.engine.refresh()
         #expect(try await world.stored(record.id)?.lastKnown.title == "Übung 3 abgeben")
-        let deletedAt = world.clock.now()
+        let dataBefore = try await world.maatData()
+        let firstFinding = world.clock.now()
 
+        // Erstes Laden ohne Treffer: vorläufig, weder in items noch in history.
         await world.apple.externalDelete(reminder.key)
+        let provisional = try await world.engine.refresh()
+        #expect(provisional.wp0005Item(.record(record.id)) == nil)
+        #expect(provisional.wp0005Items(localID: reminder.key.localID).isEmpty)
+        #expect(provisional.wp0005History(.record(record.id)) == nil)
+        #expect(provisional.history.isEmpty)
+        #expect(!provisional.issues.contains(.sourceUnavailable(calendarID: "liste-a")))
+        #expect(try await world.stored(record.id)?.state == .unavailable(since: firstFinding))
+        #expect(try await world.maatData() == dataBefore)
+
+        // Bestätigung ab 60 Sekunden nach dem ersten Feststellen.
+        world.clock.advance(60)
         let snapshot = try await world.engine.refresh()
 
         #expect(snapshot.wp0005Item(.record(record.id)) == nil)
-        #expect(snapshot.wp0005Items(localID: reminder.key.localID).isEmpty)
         let entry = try #require(snapshot.wp0005History(.record(record.id)))
         #expect(entry.title == "Übung 3 abgeben")
         #expect(entry.calendarID == "liste-a")
         #expect(entry.entity == .reminder)
         #expect(entry.areaIDs == [manual.id, viaSource.id])
         #expect(entry.bookedSeconds == (try await world.ledgerSeconds(record.id)))
-        #expect(entry.linkState == .deleted(at: deletedAt))
         #expect(snapshot.history.count == 1)
         let stored = try #require(try await world.stored(record.id))
-        #expect(stored.state == .deleted(at: deletedAt))
+        guard case .deleted = stored.state else {
+            Issue.record("Nach Bestätigung muss der Datensatz gelöscht sein")
+            return
+        }
+        let deletedState = stored.state
+        #expect(entry.linkState == deletedState)
         #expect(try await world.store.all(AreaAssignment.self).map(\.itemID) == [record.id])
         #expect(try await world.store.all(SessionEvent.self).count == 2)
 
         world.clock.advance(3_600)
         let again = try await world.engine.refresh()
         #expect(again.wp0005Item(.record(record.id)) == nil)
-        #expect(again.wp0005History(.record(record.id))?.linkState == .deleted(at: deletedAt))
-        #expect(try await world.stored(record.id)?.state == .deleted(at: deletedAt))
+        #expect(again.wp0005History(.record(record.id))?.linkState == deletedState)
+        #expect(try await world.stored(record.id)?.state == deletedState)
 
         // Wie nach einem Neustart: eine neue Engine auf demselben Store zeigt denselben Verlauf.
         let restarted = try await world.freshEngine().refresh()
         #expect(restarted.wp0005Item(.record(record.id)) == nil)
-        #expect(restarted.wp0005History(.record(record.id))?.linkState == .deleted(at: deletedAt))
+        #expect(restarted.wp0005History(.record(record.id))?.linkState == deletedState)
         #expect(restarted.wp0005History(.record(record.id))?.areaIDs == [manual.id, viaSource.id])
     }
 
@@ -462,11 +478,17 @@ struct WP0005ReconciliationTests {
         // Kopie in einer anderen Quelle: kein Treffer «in derselben Quelle».
         let foreignCopy = await world.apple.duplicate(reminder.key, intoCalendar: "liste-c")
         _ = try await world.engine.refresh()
-        let deletedAt = world.clock.now()
 
         await world.apple.externalDelete(reminder.key)
+        _ = try await world.engine.refresh()
+        world.clock.advance(60)
         let snapshot = try await world.engine.refresh()
-        #expect(snapshot.wp0005History(.record(record.id))?.linkState == .deleted(at: deletedAt))
+        let deletedState = try #require(try await world.stored(record.id)).state
+        guard case .deleted = deletedState else {
+            Issue.record("Nach Bestätigung muss der Datensatz gelöscht sein")
+            return
+        }
+        #expect(snapshot.wp0005History(.record(record.id))?.linkState == deletedState)
         #expect(snapshot.wp0005Item(.apple(foreignCopy)) != nil)
 
         world.clock.advance(600)
@@ -480,9 +502,9 @@ struct WP0005ReconciliationTests {
         await world.move(foreignCopy, to: "liste-a")
         let final = try await world.engine.refresh()
 
-        #expect(try await world.stored(record.id)?.state == .deleted(at: deletedAt))
+        #expect(try await world.stored(record.id)?.state == deletedState)
         #expect(final.wp0005Item(.record(record.id)) == nil)
-        #expect(final.wp0005History(.record(record.id))?.linkState == .deleted(at: deletedAt))
+        #expect(final.wp0005History(.record(record.id))?.linkState == deletedState)
         #expect(final.wp0005Items(titled: "Übung 3").allSatisfy { $0.record == nil })
     }
 
